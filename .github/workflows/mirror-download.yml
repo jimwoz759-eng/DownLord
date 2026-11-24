@@ -1,0 +1,181 @@
+name: Mirror Download
+
+on:
+  push:
+    paths:
+      - 'DownLord'          # 只有 DownLord 文件變動才觸發
+  workflow_dispatch:        # 也可以手動觸發
+
+jobs:
+  download-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # 需要寫權限才能創建 Release
+
+    steps:
+      # ── 1. 拉取倉庫 ────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. 安裝依賴工具 ─────────────────────────────────────────────
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq p7zip-full curl wget aria2
+
+      # ── 3. 解析 DownLord 文件，讀取下載列表 ──────────────────────────
+      - name: Parse DownLord file
+        id: parse
+        run: |
+          # DownLord 格式：每行一個 URL，# 開頭為注釋，空行忽略
+          if [ ! -f DownLord ]; then
+            echo "❌ DownLord 文件不存在"
+            exit 1
+          fi
+
+          # 過濾掉空行和注釋
+          URLS=$(grep -E '^https?://' DownLord | sed 's/[[:space:]]*#.*//' | sed '/^[[:space:]]*$/d')
+
+          if [ -z "$URLS" ]; then
+            echo "⚠️ DownLord 文件中沒有有效 URL"
+            exit 0
+          fi
+
+          echo "找到以下 URL："
+          echo "$URLS"
+
+          # 保存 URL 列表到臨時文件
+          echo "$URLS" > /tmp/url_list.txt
+          echo "url_count=$(echo "$URLS" | wc -l)" >> "$GITHUB_OUTPUT"
+
+      # ── 4. 下載文件 ─────────────────────────────────────────────────
+      - name: Download files
+        run: |
+          mkdir -p /tmp/downloads
+          mkdir -p /tmp/release_assets
+
+          while IFS= read -r url; do
+            [ -z "$url" ] && continue
+
+            echo ""
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "⬇️  下載: $url"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+            # ── 生成規範文件名 ──────────────────────────────────────────
+            # 從 URL 提取文件名，去掉查詢參數
+            RAW_FILENAME=$(basename "$url" | sed 's/?.*//')
+
+            # 如果文件名為空或純粹是斜線/主機名，則從 URL 路徑生成
+            if [ -z "$RAW_FILENAME" ] || [ "$RAW_FILENAME" = "/" ]; then
+              RAW_FILENAME=$(echo "$url" | sed 's|https\?://||' | sed 's|/|_|g' | sed 's/[^a-zA-Z0-9._-]/_/g')
+            fi
+
+            # 規範化文件名：
+            #   - 轉小寫
+            #   - 把空格和特殊字符換成底線
+            #   - 合併連續底線
+            #   - 長度限制 128 字符
+            SAFE_FILENAME=$(echo "$RAW_FILENAME" \
+              | tr '[:upper:]' '[:lower:]' \
+              | sed 's/[^a-zA-Z0-9._-]/_/g' \
+              | sed 's/__*/_/g' \
+              | sed 's/^_//;s/_$//' \
+              | cut -c1-128)
+
+            DOWNLOAD_PATH="/tmp/downloads/${SAFE_FILENAME}"
+
+            echo "📄 保存為: ${SAFE_FILENAME}"
+
+            # ── 用 aria2c 下載（多線程，斷點續傳）──────────────────────
+            aria2c \
+              --max-connection-per-server=8 \
+              --split=8 \
+              --min-split-size=10M \
+              --out="${SAFE_FILENAME}" \
+              --dir="/tmp/downloads" \
+              --retry-wait=5 \
+              --max-tries=5 \
+              --console-log-level=warn \
+              "$url"
+
+            if [ $? -ne 0 ]; then
+              echo "❌ 下載失敗：$url"
+              continue
+            fi
+
+            # ── 獲取文件大小（字節）────────────────────────────────────
+            FILE_SIZE=$(stat -c%s "$DOWNLOAD_PATH" 2>/dev/null || echo 0)
+            FILE_SIZE_MB=$((FILE_SIZE / 1024 / 1024))
+
+            echo "📦 文件大小: ${FILE_SIZE_MB} MB"
+
+            # ── 判斷是否需要分割（大於 2GB = 2048 MB）─────────────────
+            if [ "$FILE_SIZE_MB" -gt 2048 ]; then
+              echo "✂️  文件超過 2GB，使用 7zip 分割為 500MB 片段..."
+
+              # 7zip 分割，片段文件名格式：filename.7z.001, .002, ...
+              7z a \
+                -v500m \
+                -mx=0 \
+                -mmt=on \
+                "/tmp/release_assets/${SAFE_FILENAME}.7z" \
+                "$DOWNLOAD_PATH"
+
+              echo "✅ 分割完成"
+              ls -lh /tmp/release_assets/${SAFE_FILENAME}.7z.* 2>/dev/null || \
+              ls -lh /tmp/release_assets/${SAFE_FILENAME}.7z 2>/dev/null
+            else
+              echo "📋 文件小於 2GB，直接複製..."
+              cp "$DOWNLOAD_PATH" "/tmp/release_assets/${SAFE_FILENAME}"
+            fi
+
+            # 下載完後刪除臨時原文件，節省磁盤空間
+            rm -f "$DOWNLOAD_PATH"
+
+          done < /tmp/url_list.txt
+
+          echo ""
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+          echo "📁 最終待上傳文件清單："
+          ls -lh /tmp/release_assets/
+          echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+      # ── 5. 生成 Release Tag（基於時間戳 + commit SHA）─────────────────
+      - name: Generate release tag
+        id: tag
+        run: |
+          TIMESTAMP=$(date -u '+%Y%m%d-%H%M%S')
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="mirror-${TIMESTAMP}-${SHORT_SHA}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "🏷️  Release Tag: ${TAG}"
+
+          # 生成 Release body（列出所有文件和來源 URL）
+          BODY="## 📦 Mirror Download\n\n"
+          BODY+="**觸發時間：** $(date -u '+%Y-%m-%d %H:%M:%S UTC')\n"
+          BODY+="**Commit：** \`${GITHUB_SHA::7}\`\n\n"
+          BODY+="### 下載源\n\`\`\`\n$(cat /tmp/url_list.txt)\n\`\`\`\n\n"
+          BODY+="### 文件清單\n"
+          while IFS= read -r f; do
+            SIZE=$(du -sh "$f" | cut -f1)
+            FNAME=$(basename "$f")
+            BODY+="- \`${FNAME}\` (${SIZE})\n"
+          done < <(find /tmp/release_assets -type f | sort)
+
+          # 保存到文件（避免特殊字符問題）
+          printf "%b" "$BODY" > /tmp/release_body.md
+          cat /tmp/release_body.md
+
+      # ── 6. 創建 GitHub Release 並上傳所有文件 ─────────────────────────
+      - name: Create Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: "Mirror ${{ steps.tag.outputs.tag }}"
+          body_path: /tmp/release_body.md
+          draft: false
+          prerelease: false
+          files: /tmp/release_assets/**          # 上傳所有文件
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
