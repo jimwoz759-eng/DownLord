@@ -51,6 +51,12 @@ jobs:
       # ── 4. 下載文件 ─────────────────────────────────────────────────
       - name: Download files
         run: |
+          # 如果沒有 URL 列表（DownLord 為空），直接跳過
+          if [ ! -f /tmp/url_list.txt ]; then
+            echo "⚠️ 沒有 URL 列表，跳過下載步驟"
+            exit 0
+          fi
+
           mkdir -p /tmp/downloads
           mkdir -p /tmp/release_assets
 
