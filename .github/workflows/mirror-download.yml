@@ -131,9 +131,9 @@ $(cat /tmp/url_list.txt)
 
             # 判斷是否需要分割（大於 2GB）
             if [ "$FILE_SIZE_MB" -gt 2048 ]; then
-              echo "✂️  文件超過 2GB，使用 7zip 分割為 1900MB 片段..."
+              echo "✂️  文件超過 2GB，使用 7zip 分割為 500MB 片段..."
               7z a \
-                -v1900m \
+                -v500m \
                 -mx=0 \
                 -mmt=on \
                 "/tmp/release_assets/${SAFE_FILENAME}.7z" \
