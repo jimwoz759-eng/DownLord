@@ -38,11 +38,9 @@ jobs:
 
           echo "找到以下 URL："
           echo "$URLS"
-
           echo "$URLS" > /tmp/url_list.txt
           echo "url_count=$(echo "$URLS" | wc -l)" >> "$GITHUB_OUTPUT"
 
-      # ── 生成統一 Release Tag ────────────────────────────────────────
       - name: Generate release tag
         id: tag
         run: |
@@ -55,24 +53,24 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "🏷️  Release Tag: ${TAG}"
 
-          # 預先創建 Release（空的），後面逐個追加文件
+          # 把 Release notes 寫入文件，避免特殊字符衝突
+          cat > /tmp/release_body.md << NOTES_EOF
+          ## Mirror Download
+          **時間:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          **Commit:** ${GITHUB_SHA::7}
+
+          ### 下載源
+          $(cat /tmp/url_list.txt)
+          NOTES_EOF
+
           gh release create "${TAG}" \
             --title "Mirror ${TAG}" \
-            --notes "## 📦 Mirror Download
-
-**觸發時間：** $(date -u '+%Y-%m-%d %H:%M:%S UTC')
-**Commit：** \`${GITHUB_SHA::7}\`
-
-### 下載源
-\`\`\`
-$(cat /tmp/url_list.txt)
-\`\`\`" \
+            --notes-file /tmp/release_body.md \
             --draft=false \
             --prerelease=false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # ── 逐個下載 → 分割 → 上傳 → 清空，避免磁盤爆滿 ──────────────
       - name: Download and upload files one by one
         run: |
           if [ ! -f /tmp/url_list.txt ]; then
@@ -92,7 +90,6 @@ $(cat /tmp/url_list.txt)
             echo "⬇️  下載: $url"
             echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-            # 生成規範文件名
             RAW_FILENAME=$(basename "$url" | sed 's/?.*//')
             if [ -z "$RAW_FILENAME" ] || [ "$RAW_FILENAME" = "/" ]; then
               RAW_FILENAME=$(echo "$url" | sed 's|https\?://||' | sed 's|/|_|g' | sed 's/[^a-zA-Z0-9._-]/_/g')
@@ -107,7 +104,6 @@ $(cat /tmp/url_list.txt)
             DOWNLOAD_PATH="/tmp/downloads/${SAFE_FILENAME}"
             echo "📄 保存為: ${SAFE_FILENAME}"
 
-            # 下載
             aria2c \
               --max-connection-per-server=8 \
               --split=8 \
@@ -124,12 +120,10 @@ $(cat /tmp/url_list.txt)
               continue
             fi
 
-            # 獲取文件大小
             FILE_SIZE=$(stat -c%s "$DOWNLOAD_PATH" 2>/dev/null || echo 0)
             FILE_SIZE_MB=$((FILE_SIZE / 1024 / 1024))
             echo "📦 文件大小: ${FILE_SIZE_MB} MB"
 
-            # 判斷是否需要分割（大於 2GB）
             if [ "$FILE_SIZE_MB" -gt 2048 ]; then
               echo "✂️  文件超過 2GB，使用 7zip 分割為 500MB 片段..."
               7z a \
@@ -144,19 +138,16 @@ $(cat /tmp/url_list.txt)
               cp "$DOWNLOAD_PATH" "/tmp/release_assets/${SAFE_FILENAME}"
             fi
 
-            # 立刻刪除原始下載文件，釋放空間
             rm -f "$DOWNLOAD_PATH"
 
-            echo ""
             echo "📤 上傳到 Release: ${TAG}"
-            df -h /tmp  # 顯示剩餘空間
+            echo "💾 當前磁盤使用："
+            df -h /tmp
 
-            # ★ 關鍵：立刻上傳，然後清空 release_assets ★
             gh release upload "${TAG}" /tmp/release_assets/* --clobber
             echo "✅ 上傳完成，清空暫存..."
             rm -f /tmp/release_assets/*
 
-            echo ""
             echo "🗑️  清空後剩餘空間："
             df -h /tmp
 
