@@ -82,6 +82,10 @@ jobs:
           mkdir -p /tmp/downloads
           mkdir -p /tmp/release_assets
 
+          # GitHub Releases 单文件上限：严格小于 2147483648 字节（2 GiB）
+          # 用字节直接比较，避免 MB 整数除法在边界处漏判
+          GH_LIMIT=2147483648
+
           while IFS= read -r url; do
             [ -z "$url" ] && continue
 
@@ -121,11 +125,12 @@ jobs:
             fi
 
             FILE_SIZE=$(stat -c%s "$DOWNLOAD_PATH" 2>/dev/null || echo 0)
-            FILE_SIZE_MB=$((FILE_SIZE / 1024 / 1024))
-            echo "📦 文件大小: ${FILE_SIZE_MB} MB"
+            FILE_SIZE_MB=$(( FILE_SIZE / 1024 / 1024 ))
+            echo "📦 文件大小: ${FILE_SIZE_MB} MB (${FILE_SIZE} 字节)"
 
-            if [ "$FILE_SIZE_MB" -gt 2048 ]; then
-              echo "✂️  文件超過 2GB，使用 7zip 分割為 500MB 片段..."
+            # 用字节与 GH_LIMIT 比较，彻底避免 MB 整数除法在 2048 MB 边界漏判
+            if [ "$FILE_SIZE" -ge "$GH_LIMIT" ]; then
+              echo "✂️  文件 >= 2 GiB，使用 7zip 分割為 500MB 片段..."
               7z a \
                 -v500m \
                 -mx=0 \
@@ -134,7 +139,7 @@ jobs:
                 "$DOWNLOAD_PATH"
               echo "✅ 分割完成"
             else
-              echo "📋 文件小於 2GB，直接複製..."
+              echo "📋 文件 < 2 GiB，直接複製..."
               cp "$DOWNLOAD_PATH" "/tmp/release_assets/${SAFE_FILENAME}"
             fi
 
