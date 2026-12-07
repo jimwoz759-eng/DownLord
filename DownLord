@@ -1,7 +1,0 @@
-# DownLord - 下载列表
-# 每行一个 URL，# 开头为注释，空行忽略
-# 示例：
-# https://example.com/file.zip
-# 官方快速入门文档给出的下载入口是 https://dlm.thalesgroup.com/akdlm/（Thales 的下载管理页面），可以下载并安装 Sentinel LDK。
-
-https://terra-1-g.djicdn.com/263b7ee0f1fe477c91b7ca44348166fe/software/DJI%20Terra%204.5.0.exe
